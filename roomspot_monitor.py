@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Roomspot special-offer monitor.
+"""Roomspot listing monitor.
 
-Polls the Roomspot portal for listings flagged isExtraAanbod == true,
-diffs them against a local seen.json state file, and sends a Telegram
-alert for every listing that wasn't there before.
+Polls the Roomspot portal for listings that are either special offers
+(isExtraAanbod == true) or aimed at one of WATCHED_TARGET_GROUPS, diffs
+them against a local seen.json state file, and sends a Telegram alert for
+every listing that wasn't there before.
 
 If TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID are not set, alerts are printed
 to stdout instead of sent.
@@ -28,6 +29,15 @@ STATE_FILE = Path(__file__).parent / "seen.json"
 POLL_INTERVAL = 300  # seconds, loop mode only
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) roomspot-monitor/1.0"
 
+# Doelgroep (target group) codes to alert on, in addition to all special offers.
+WATCHED_TARGET_GROUPS = {"student", "regulier"}
+# Skip listings whose total monthly rent is above this, unless they qualify
+# for rent allowance (huurtoeslagMogelijk == true).
+MAX_RENT = 600
+# Stored in seen.json; when it changes, the next run re-baselines silently
+# instead of alerting on every listing the new scope newly matches.
+SCOPE = f"extra+{','.join(sorted(WATCHED_TARGET_GROUPS))};max{MAX_RENT}-unless-huurtoeslag"
+
 
 def log(msg: str) -> None:
     print(f"[{datetime.now(timezone.utc).isoformat(timespec='seconds')}] {msg}", flush=True)
@@ -44,11 +54,38 @@ def fetch_objects() -> list:
     return objects
 
 
-def special_offers(objects: list) -> dict:
-    """Return {listing_id: listing} for every isExtraAanbod listing."""
+def target_groups(obj: dict) -> set:
+    return {g.get("code") for g in obj.get("doelgroepen") or [] if isinstance(g, dict)}
+
+
+def rent(obj: dict) -> float | None:
+    for key in ("totalRent", "netRent", "price"):
+        try:
+            return float(obj[key])
+        except (KeyError, TypeError, ValueError):
+            continue
+    return None
+
+
+def is_affordable(obj: dict) -> bool:
+    """Rent within MAX_RENT, or above it but eligible for rent allowance.
+
+    Listings with no parseable rent are kept so nothing is missed silently.
+    """
+    amount = rent(obj)
+    return amount is None or amount <= MAX_RENT or obj.get("huurtoeslagMogelijk") is True
+
+
+def is_watched(obj: dict) -> bool:
+    in_scope = bool(obj.get("isExtraAanbod")) or bool(target_groups(obj) & WATCHED_TARGET_GROUPS)
+    return in_scope and is_affordable(obj)
+
+
+def watched_listings(objects: list) -> dict:
+    """Return {listing_id: listing} for every listing in scope."""
     offers = {}
     for obj in objects:
-        if not isinstance(obj, dict) or not obj.get("isExtraAanbod"):
+        if not isinstance(obj, dict) or not is_watched(obj):
             continue
         listing_id = str(obj.get("id") or obj.get("dwellingID") or obj.get("urlKey"))
         offers[listing_id] = obj
@@ -71,7 +108,8 @@ def describe(obj: dict) -> str:
     if city:
         parts.append(str(city))
     if price:
-        parts.append(f"EUR {price}")
+        allowance = " (rent allowance possible)" if obj.get("huurtoeslagMogelijk") is True else ""
+        parts.append(f"EUR {price}{allowance}")
     return " | ".join(parts)
 
 
@@ -93,15 +131,23 @@ def send_telegram(text: str) -> bool:
 
 
 def load_state() -> set | None:
+    """Return seen IDs, or None if there is no state or it was built for another scope."""
     if not STATE_FILE.exists():
         return None
-    return set(json.loads(STATE_FILE.read_text()).get("ids", []))
+    state = json.loads(STATE_FILE.read_text())
+    if state.get("scope") != SCOPE:
+        return None
+    return set(state.get("ids", []))
 
 
 def save_state(ids: set) -> None:
     STATE_FILE.write_text(
         json.dumps(
-            {"ids": sorted(ids), "updated": datetime.now(timezone.utc).isoformat(timespec="seconds")},
+            {
+                "scope": SCOPE,
+                "ids": sorted(ids),
+                "updated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            },
             indent=2,
         )
         + "\n"
@@ -109,26 +155,30 @@ def save_state(ids: set) -> None:
 
 
 def poll() -> None:
-    offers = special_offers(fetch_objects())
+    offers = watched_listings(fetch_objects())
     seen = load_state()
 
     if seen is None:
-        # First ever run: record what's live now, don't alert on it.
+        # First run (or scope changed): record what's live now, don't alert on it.
         save_state(set(offers))
-        log(f"Baseline: {len(offers)} special offer(s) currently live")
+        log(f"Baseline ({SCOPE}): {len(offers)} listing(s) currently live")
         return
 
     new_ids = set(offers) - seen
     for listing_id in sorted(new_ids):
         obj = offers[listing_id]
-        send_telegram(f"New Roomspot special offer!\n{describe(obj)}\n{listing_url(obj)}")
+        kind = "special offer" if obj.get("isExtraAanbod") else "listing"
+        groups = ", ".join(sorted(g for g in target_groups(obj) if g)) or "unknown"
+        send_telegram(
+            f"New Roomspot {kind} ({groups})!\n{describe(obj)}\n{listing_url(obj)}"
+        )
 
     save_state(seen | set(offers))
     log(f"Checked: {len(offers)} live, {len(new_ids)} new")
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Monitor Roomspot special offers")
+    parser = argparse.ArgumentParser(description="Monitor Roomspot listings")
     parser.add_argument("--once", action="store_true", help="poll once and exit (for CI)")
     args = parser.parse_args()
 

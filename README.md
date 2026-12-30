@@ -1,7 +1,11 @@
 # roomspot-monitor
 
-Monitors [Roomspot](https://www.roomspot.nl) for special-offer listings
-(`isExtraAanbod == true`) and sends a Telegram alert for every new one.
+Monitors [Roomspot](https://www.roomspot.nl) and sends a Telegram alert for
+every new listing that is either a special offer (`isExtraAanbod == true`) or
+aimed at the `student` or `regulier` target group (`doelgroepen`), and whose
+total rent is at most EUR 600, unless it qualifies for rent allowance
+(`huurtoeslagMogelijk == true`). Edit `WATCHED_TARGET_GROUPS` and `MAX_RENT` in
+`roomspot_monitor.py` to change the scope.
 
 ## How it works
 
@@ -9,7 +13,8 @@ Monitors [Roomspot](https://www.roomspot.nl) for special-offer listings
   (`python roomspot_monitor.py --once`).
 - New listings are diffed against `seen.json`, which the workflow commits
   back to the repo after each run.
-- The very first run records a baseline without alerting.
+- The very first run, and the first run after the watched scope changes,
+  records a baseline without alerting.
 
 ## Setup
 
