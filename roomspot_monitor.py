@@ -130,6 +130,11 @@ def send_telegram(text: str) -> bool:
     return ok
 
 
+def alert(listing_id: str, text: str) -> None:
+    if send_telegram(text):
+        log(f"Sent alert for {listing_id}")
+
+
 def load_state() -> set | None:
     """Return seen IDs, or None if there is no state or it was built for another scope."""
     if not STATE_FILE.exists():
@@ -169,8 +174,9 @@ def poll() -> None:
         obj = offers[listing_id]
         kind = "special offer" if obj.get("isExtraAanbod") else "listing"
         groups = ", ".join(sorted(g for g in target_groups(obj) if g)) or "unknown"
-        send_telegram(
-            f"New Roomspot {kind} ({groups})!\n{describe(obj)}\n{listing_url(obj)}"
+        alert(
+            listing_id,
+            f"New Roomspot {kind} ({groups})!\n{describe(obj)}\n{listing_url(obj)}",
         )
 
     save_state(seen | set(offers))
