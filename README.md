@@ -18,12 +18,13 @@ total rent is at most EUR 600, unless it qualifies for rent allowance
 
 ## Setup
 
-Set two repository Actions secrets:
+Set these repository Actions secrets:
 
 | Secret | Description |
 |---|---|
 | `TELEGRAM_BOT_TOKEN` | Bot token from [@BotFather](https://t.me/BotFather) |
 | `TELEGRAM_CHAT_ID` | Chat/user ID the alerts go to |
+| `BIRTH_DATE` | Optional, `YYYY-MM-DD`. New listings whose age range (`minimumAge`/`maximumAge` on the listing detail) excludes your current age are skipped. |
 
 Without them, the script prints alerts to stdout instead of sending.
 

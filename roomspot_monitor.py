@@ -21,10 +21,11 @@ import sys
 import time
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 API_URL = "https://www.roomspot.nl/portal/object/frontend/getallobjects/format/json"
+DETAIL_URL = "https://www.roomspot.nl/portal/object/frontend/getobject/format/json?id={id}"
 STATE_FILE = Path(__file__).parent / "seen.json"
 POLL_INTERVAL = 300  # seconds, loop mode only
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) roomspot-monitor/1.0"
@@ -52,6 +53,52 @@ def fetch_objects() -> list:
     if not isinstance(objects, list):
         raise ValueError(f"Unexpected API response shape: {type(objects).__name__}")
     return objects
+
+
+def birth_date() -> date | None:
+    """Read BIRTH_DATE (YYYY-MM-DD or DD-MM-YYYY) from the environment."""
+    raw = os.environ.get("BIRTH_DATE", "").strip()
+    for fmt in ("%Y-%m-%d", "%d-%m-%Y"):
+        try:
+            return datetime.strptime(raw, fmt).date()
+        except ValueError:
+            continue
+    if raw:
+        log("BIRTH_DATE is set but not in YYYY-MM-DD or DD-MM-YYYY format; ignoring it")
+    return None
+
+
+def age_on(born: date, day: date) -> int:
+    return day.year - born.year - ((day.month, day.day) < (born.month, born.day))
+
+
+def fetch_age_range(listing_id: str) -> tuple[int, int] | None:
+    """Return (minimumAge, maximumAge) from the listing detail; 0 means no limit.
+
+    Returns None if the detail can't be fetched, so the caller can fail open.
+    """
+    req = urllib.request.Request(DETAIL_URL.format(id=listing_id), headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            detail = json.load(resp).get("result") or {}
+        return int(detail.get("minimumAge") or 0), int(detail.get("maximumAge") or 0)
+    except Exception as exc:
+        log(f"Could not fetch age range for {listing_id}: {exc}")
+        return None
+
+
+def age_fits(age: int, age_range: tuple[int, int]) -> bool:
+    low, high = age_range
+    return (not low or age >= low) and (not high or age <= high)
+
+
+def format_age_range(age_range: tuple[int, int] | None) -> str | None:
+    if not age_range or not any(age_range):
+        return None
+    low, high = age_range
+    if low and high:
+        return f"Age {low}-{high}"
+    return f"Age {low}+" if low else f"Age up to {high}"
 
 
 def target_groups(obj: dict) -> set:
@@ -170,17 +217,28 @@ def poll() -> None:
         return
 
     new_ids = set(offers) - seen
+    born = birth_date()
+    age = age_on(born, date.today()) if born else None
+    skipped = 0
     for listing_id in sorted(new_ids):
         obj = offers[listing_id]
+        age_range = fetch_age_range(listing_id)
+        if age is not None and age_range and not age_fits(age, age_range):
+            log(f"Skipped {listing_id}: {format_age_range(age_range)}, you are {age}")
+            skipped += 1
+            continue
         kind = "special offer" if obj.get("isExtraAanbod") else "listing"
         groups = ", ".join(sorted(g for g in target_groups(obj) if g)) or "unknown"
-        alert(
-            listing_id,
-            f"New Roomspot {kind} ({groups})!\n{describe(obj)}\n{listing_url(obj)}",
-        )
+        lines = [f"New Roomspot {kind} ({groups})!", describe(obj)]
+        age_text = format_age_range(age_range)
+        if age_text:
+            lines.append(age_text)
+        lines.append(listing_url(obj))
+        alert(listing_id, "\n".join(lines))
 
+    # Age-skipped listings are still marked seen so they aren't re-checked every run.
     save_state(seen | set(offers))
-    log(f"Checked: {len(offers)} live, {len(new_ids)} new")
+    log(f"Checked: {len(offers)} live, {len(new_ids)} new, {skipped} skipped for age")
 
 
 def main() -> int:
