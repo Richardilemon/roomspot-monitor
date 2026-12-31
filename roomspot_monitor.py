@@ -177,9 +177,9 @@ def send_telegram(text: str) -> bool:
     return ok
 
 
-def alert(listing_id: str, text: str) -> None:
+def alert(listing_id: str, text: str, label: str = "alert") -> None:
     if send_telegram(text):
-        log(f"Sent alert for {listing_id}")
+        log(f"Sent {label} for {listing_id}")
 
 
 def load_state() -> set | None:
@@ -224,7 +224,13 @@ def poll() -> None:
         obj = offers[listing_id]
         age_range = fetch_age_range(listing_id)
         if age is not None and age_range and not age_fits(age, age_range):
-            log(f"Skipped {listing_id}: {format_age_range(age_range)}, you are {age}")
+            reason = f"{format_age_range(age_range)}, you are {age}"
+            log(f"Skipped {listing_id}: {reason}")
+            alert(
+                listing_id,
+                f"Skipped Roomspot listing ({reason})\n{describe(obj)}\n{listing_url(obj)}",
+                label="skip notice",
+            )
             skipped += 1
             continue
         kind = "special offer" if obj.get("isExtraAanbod") else "listing"
