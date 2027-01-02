@@ -32,12 +32,22 @@ USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) roomspot-monitor/1.0"
 
 # Doelgroep (target group) codes to alert on, in addition to all special offers.
 WATCHED_TARGET_GROUPS = {"student", "regulier"}
-# Skip listings whose total monthly rent is above this, unless they qualify
-# for rent allowance (huurtoeslagMogelijk == true).
-MAX_RENT = 600
+# Skip listings where what you'd pay each month (total rent minus estimated
+# rent allowance) is above this.
+MAX_NET_RENT = 600
 # Stored in seen.json; when it changes, the next run re-baselines silently
 # instead of alerting on every listing the new scope newly matches.
-SCOPE = f"extra+{','.join(sorted(WATCHED_TARGET_GROUPS))};max{MAX_RENT}-unless-huurtoeslag"
+SCOPE = f"extra+{','.join(sorted(WATCHED_TARGET_GROUPS))};net<={MAX_NET_RENT}"
+
+# Huurtoeslag (rent allowance) 2027, single person aged 23+, no children.
+# Source: Regeling huurtoeslaggrenzen 2027 (Staatscourant 2026, 39507), as
+# summarised by nettokompas.nl / checklijn.nl. Update these every January.
+HT_BASISHUUR = 212.70               # own contribution at low income
+HT_KWALITEITSKORTINGSGRENS = 517.14  # rent up to here is covered 100%
+HT_AFTOPPINGSGRENS = 740.12          # 65% between the two limits, 40% above
+HT_HUURGRENS = 959.71                # rent above this is ignored
+HT_INCOME_THRESHOLD = 24150          # allowance starts shrinking above this income
+HT_INCOME_RATE = 0.27                # per year, of income above the threshold
 
 
 def log(msg: str) -> None:
@@ -114,13 +124,48 @@ def rent(obj: dict) -> float | None:
     return None
 
 
+def annual_income() -> float:
+    """ANNUAL_INCOME from the environment; unset means at or below the threshold."""
+    try:
+        return float(os.environ.get("ANNUAL_INCOME") or 0)
+    except ValueError:
+        log("ANNUAL_INCOME is not a number; assuming maximum rent allowance")
+        return 0.0
+
+
+def rent_allowance(obj: dict) -> float:
+    """Estimated monthly huurtoeslag for this listing, 0 if it doesn't qualify.
+
+    Based only on the bare rent (netRent): since 2026 service costs don't count.
+    """
+    if obj.get("huurtoeslagMogelijk") is not True:
+        return 0.0
+    try:
+        bare = min(float(obj["netRent"]), HT_HUURGRENS)
+    except (KeyError, TypeError, ValueError):
+        return 0.0
+    amount = (
+        max(0.0, min(bare, HT_KWALITEITSKORTINGSGRENS) - HT_BASISHUUR)
+        + 0.65 * max(0.0, min(bare, HT_AFTOPPINGSGRENS) - HT_KWALITEITSKORTINGSGRENS)
+        + 0.40 * max(0.0, bare - HT_AFTOPPINGSGRENS)
+    )
+    amount -= HT_INCOME_RATE * max(0.0, annual_income() - HT_INCOME_THRESHOLD) / 12
+    return round(max(0.0, amount), 2)
+
+
+def net_rent(obj: dict) -> float | None:
+    """What you'd actually pay per month: total rent minus estimated allowance."""
+    gross = rent(obj)
+    return None if gross is None else round(gross - rent_allowance(obj), 2)
+
+
 def is_affordable(obj: dict) -> bool:
-    """Rent within MAX_RENT, or above it but eligible for rent allowance.
+    """Net rent (after allowance) within MAX_NET_RENT.
 
     Listings with no parseable rent are kept so nothing is missed silently.
     """
-    amount = rent(obj)
-    return amount is None or amount <= MAX_RENT or obj.get("huurtoeslagMogelijk") is True
+    amount = net_rent(obj)
+    return amount is None or amount <= MAX_NET_RENT
 
 
 def is_watched(obj: dict) -> bool:
@@ -150,13 +195,18 @@ def describe(obj: dict) -> str:
     street = obj.get("street") or obj.get("address") or "Unknown address"
     number = obj.get("houseNumber") or ""
     city = (obj.get("city") or {}).get("name") if isinstance(obj.get("city"), dict) else obj.get("city")
-    price = obj.get("totalRent") or obj.get("netRent") or obj.get("price")
     parts = [f"{street} {number}".strip()]
     if city:
         parts.append(str(city))
-    if price:
-        allowance = " (rent allowance possible)" if obj.get("huurtoeslagMogelijk") is True else ""
-        parts.append(f"EUR {price}{allowance}")
+    gross = rent(obj)
+    if gross is not None:
+        allowance = rent_allowance(obj)
+        if allowance:
+            parts.append(
+                f"gross EUR {gross:.2f} | net EUR {net_rent(obj):.2f} after ~EUR {allowance:.2f} allowance"
+            )
+        else:
+            parts.append(f"gross = net EUR {gross:.2f} (no rent allowance)")
     return " | ".join(parts)
 
 

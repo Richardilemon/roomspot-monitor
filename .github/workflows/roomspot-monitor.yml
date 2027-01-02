@@ -32,6 +32,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           BIRTH_DATE: ${{ secrets.BIRTH_DATE }}
+          ANNUAL_INCOME: ${{ secrets.ANNUAL_INCOME }}
         run: python roomspot_monitor.py ${{ inputs.digest && '--digest' || '--once' }}
 
       - name: Commit state
