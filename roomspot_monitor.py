@@ -247,10 +247,66 @@ def poll() -> None:
     log(f"Checked: {len(offers)} live, {len(new_ids)} new, {skipped} skipped for age")
 
 
+TELEGRAM_LIMIT = 4000  # Telegram caps messages at 4096 characters
+
+
+def closing_date(obj: dict) -> datetime | None:
+    try:
+        return datetime.strptime(str(obj.get("closingDate")), "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+
+
+def digest() -> None:
+    """Send one Telegram summary of every open listing that passes all filters.
+
+    Read-only: does not touch seen.json.
+    """
+    now = datetime.now()
+    born = birth_date()
+    age = age_on(born, date.today()) if born else None
+    entries = []
+    for listing_id, obj in watched_listings(fetch_objects()).items():
+        closes = closing_date(obj)
+        if closes and closes < now:
+            continue
+        age_range = fetch_age_range(listing_id)
+        time.sleep(0.3)  # be gentle: one detail request per listing
+        if age is not None and age_range and not age_fits(age, age_range):
+            continue
+        lines = [describe(obj)]
+        extra = [t for t in (format_age_range(age_range), closes and f"closes {closes:%a %d %b %H:%M}") if t]
+        if extra:
+            lines.append(" | ".join(extra))
+        lines.append(listing_url(obj))
+        entries.append((closes or datetime.max, "\n".join(lines)))
+
+    entries.sort(key=lambda e: e[0])
+    header = f"Roomspot digest: {len(entries)} open listing(s) that fit your filters, soonest deadline first"
+    messages, current = [], header
+    for _, text in entries:
+        if len(current) + len(text) + 2 > TELEGRAM_LIMIT:
+            messages.append(current)
+            current = text
+        else:
+            current += "\n\n" + text
+    messages.append(current)
+    for n, text in enumerate(messages, 1):
+        alert(f"digest part {n}/{len(messages)}", text, label="digest")
+    log(f"Digest: {len(entries)} listing(s) in {len(messages)} message(s)")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Monitor Roomspot listings")
     parser.add_argument("--once", action="store_true", help="poll once and exit (for CI)")
+    parser.add_argument(
+        "--digest", action="store_true", help="send one summary of all open matching listings and exit"
+    )
     args = parser.parse_args()
+
+    if args.digest:
+        digest()
+        return 0
 
     if args.once:
         poll()

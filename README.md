@@ -32,5 +32,6 @@ Without them, the script prints alerts to stdout instead of sending.
 
 ```sh
 python3 roomspot_monitor.py --once   # single poll
+python3 roomspot_monitor.py --digest # one summary of all open matching listings
 python3 roomspot_monitor.py          # loop every 5 minutes
 ```
